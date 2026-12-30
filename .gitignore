@@ -1,0 +1,9 @@
+__pycache__/
+.pytest_cache/
+node_modules/
+
+# InDesign example: generated files, fonts and results stay local
+workflows/indesign-portfolio/Links/
+workflows/indesign-portfolio/Fonts/
+workflows/indesign-portfolio/Build_R*/
+workflows/indesign-portfolio/Final_R*/

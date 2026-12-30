@@ -1,0 +1,14 @@
+// SETTINGS for RUN_Finalise.jsx. Fictional example content.
+var FINAL = {
+  source: "Build_R01",               // approved build folder, only read
+  sourceName: "Example_Portfolio.indd",
+  name: "Example_Portfolio_Final",
+  title: "Example Pavilion",
+  author: "Example Author",
+  hideLayer: "REVIEW_TAGS",
+  keepTogether: [{ page: 2, frameStartsWith: "Example credit", before: "\u00A9" }],
+  highQuality: { downsample: 300, threshold: 450, quality: "MAXIMUM" },
+  // tried in this order; the first file at or below the target is kept. Lines and text are never downsampled
+  optimized: [{ downsample: 200, threshold: 240, quality: "HIGH" }, { downsample: 170, threshold: 200, quality: "HIGH" }, { downsample: 150, threshold: 180, quality: "HIGH" }],
+  targetBytes: 5500000
+};

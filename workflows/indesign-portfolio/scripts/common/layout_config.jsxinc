@@ -1,0 +1,37 @@
+// COMMON 1/2 - page format, grid, colours, layers and styles. Sizes in mm unless marked pt.
+// Values are an example. Change them here, not in the scripts.
+var LAYOUT = {
+  page:   { w: 420, h: 297, pages: 4, pagesPerSpread: 2 },
+  margin: { top: 17, bottom: 13.5, left: 17, right: 17 },
+  grid:   { columns: 12, gutter: 5 },
+  folio:  { ruleY: 283.5, textY: 288, ruleWeight: 0.12 },
+  font:   { family: "Inter", regular: "Regular", semibold: "SemiBold", bold: "Bold" },
+  language: "English: UK",
+  colours: [
+    ["Accent", 30, 100, 160], ["Text_Dark", 43, 43, 43], ["Text_Grey", 85, 85, 85],
+    ["Grey_Line", 153, 153, 153], ["Accent_Tint", 230, 239, 246]
+  ],
+  // bottom to top. The scripts use these names
+  layers: ["RENDERINGS", "DRAWINGS", "ANNOTATION", "TEXT", "REVIEW_TAGS", "FOLIO"],
+  // name, pt, weight, leading factor, default colour, white outline (labels on drawings)
+  paragraphStyles: [
+    ["Display", 30, "semibold", 1.08, "Text_Dark", false],
+    ["Page_Title", 21, "semibold", 1.12, "Text_Dark", false],
+    ["Heading", 9.5, "semibold", 1.38, "Text_Dark", false],
+    ["Body", 8.5, "regular", 1.38, "Text_Grey", false],
+    ["Note", 7, "regular", 1.36, "Text_Grey", false],
+    ["Scale_Text", 6.5, "regular", 1.38, "Text_Dark", false],
+    ["Review_Tag", 6.5, "bold", 1.38, "Text_Dark", false],
+    ["Folio_Text", 7, "regular", 1.38, "Text_Grey", false],
+    ["Folio_Number", 7, "semibold", 1.38, "Text_Dark", false],
+    ["Label", 7, "regular", 1.25, "Text_Dark", true]
+  ],
+  characterStyles: [["Colour_Accent", "Accent"], ["Colour_Dark", "Text_Dark"], ["Colour_Grey", "Text_Grey"]],
+  objectStyles: ["Rendering_Frame", "Drawing_Frame", "Text_Frame", "Annotation_Line", "Annotation_Shape"],
+  outlineWidthPt: 1,
+  // ways of placing the same drawing PDF, tried in this order until one survives export
+  drawingForms: [{ name: "standard", folder: "Drawings" }, { name: "opaque", folder: "Drawings", opaque: true }, { name: "crop box", folder: "Drawings", crop: "CROP_PDF" }],
+  // minDrawingBytes: the PDF must shrink by at least this much when the drawings are hidden
+  pdf: { downsample: 300, threshold: 450, minDrawingBytes: 1000 },
+  previewPpi: 110
+};

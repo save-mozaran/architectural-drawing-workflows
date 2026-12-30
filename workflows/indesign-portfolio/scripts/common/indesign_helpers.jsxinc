@@ -1,0 +1,298 @@
+// COMMON 2/2 - logging, checks, document building, export. No project content here.
+// ExtendScript (ES3). All geometry is sent to InDesign in points.
+var MM = 72 / 25.4;
+var LOG = { lines: [], errors: [], warnings: [], stage: "START", file: null, data: {} };
+
+function pad2(n) { return (n < 10 ? "0" : "") + n; }
+function stamp() { var d = new Date(); return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds()); }
+function writeText(f, s) { f.encoding = "UTF-8"; f.lineFeed = "Unix"; if (!f.open("w")) { return false; } f.write(s); f.close(); return true; }
+function flush() { if (LOG.file) { writeText(LOG.file, LOG.lines.join("\n") + "\n"); } }
+function log(s) { LOG.lines.push(stamp() + " [" + LOG.stage + "] " + s); flush(); }
+function warn(s) { LOG.warnings.push("[" + LOG.stage + "] " + s); log("WARNING " + s); }
+function fail(e) {
+  var m = (e && e.message) ? e.message + (e.line ? " (file " + (e.fileName ? File(e.fileName).name : "?") + ", line " + e.line + ")" : "") + (e.number ? " #" + e.number : "") : String(e);
+  LOG.errors.push("[" + LOG.stage + "] " + m); log("ERROR " + m);
+}
+// run one stage; a fatal stage stops the script, any other stage is logged and skipped
+function stage(name, fatal, fn) {
+  LOG.stage = name; log("begin"); var ok = true;
+  try { fn(); } catch (e) { ok = false; fail(e); }
+  log(ok ? "done" : "failed");
+  if (!ok && fatal) { throw new Error("STOPPED_AT_" + name); }
+  return ok;
+}
+function attempt(what, fn) { try { fn(); return true; } catch (e) { warn(what + ": " + e.message); return false; } }
+
+function toJson(v, ind) {
+  var i, a, k; ind = ind || "";
+  if (v === null || v === undefined) { return "null"; }
+  if (typeof v === "number") { return isFinite(v) ? String(v) : "null"; }
+  if (typeof v === "boolean") { return String(v); }
+  if (typeof v === "string") {
+    var s = "\"", c;
+    for (i = 0; i < v.length; i++) {
+      c = v.charCodeAt(i);
+      if (c === 34 || c === 92) { s += "\\" + v.charAt(i); }
+      else if (c < 32 || c > 126) { s += "\\u" + ("0000" + c.toString(16)).slice(-4); }
+      else { s += v.charAt(i); }
+    }
+    return s + "\"";
+  }
+  a = [];
+  if (v instanceof Array) { for (i = 0; i < v.length; i++) { a.push(ind + " " + toJson(v[i], ind + " ")); } return a.length ? "[\n" + a.join(",\n") + "\n" + ind + "]" : "[]"; }
+  for (k in v) { if (v.hasOwnProperty(k)) { a.push(ind + " " + toJson(k) + ": " + toJson(v[k], ind + " ")); } }
+  return a.length ? "{\n" + a.join(",\n") + "\n" + ind + "}" : "{}";
+}
+
+// ---------- files ----------
+function subFolder(parent, name) { var f = new Folder(parent.fsName + "/" + name); if (!f.exists && !f.create()) { throw new Error("Cannot create folder " + f.fsName); } return f; }
+// InDesign_R01, R02 ... : always a new folder, so nothing is ever overwritten
+function nextRunFolder(root, prefix) {
+  for (var i = 1; i < 100; i++) { var f = new Folder(root.fsName + "/" + prefix + pad2(i)); if (!f.exists) { if (!f.create()) { throw new Error("Cannot create folder " + f.fsName); } return f; } }
+  throw new Error("No free version number");
+}
+function copyFonts(from, to) {
+  var list = from.getFiles(), n = 0, i;
+  for (i = 0; i < list.length; i++) { if (list[i] instanceof File && /\.(otf|ttf)$/i.test(list[i].name)) { if (!list[i].copy(to.fsName + "/" + decodeURI(list[i].name))) { throw new Error("Cannot copy font " + list[i].name); } n++; } }
+  return n;
+}
+var FONT_CACHE = {};
+function fontUsable(f) { try { return f.isValid && f.status !== FontStatus.NOT_AVAILABLE && f.status !== FontStatus.SUBSTITUTED; } catch (e) { return false; } }
+function plain(t) { return String(t).replace(/\([^)]*\)/g, "").replace(/[\s\-_]/g, "").toLowerCase(); }
+// exact name first, then every font InDesign lists (document fonts can be listed under a longer name)
+function findFont(family, style) {
+  var key = family + "|" + style, names, i, f, p;
+  if (FONT_CACHE[key]) { return FONT_CACHE[key]; }
+  names = [family + "\t" + style, family + "\t" + style.replace(/([a-z])([A-Z])/g, "$1 $2")];
+  for (i = 0; i < names.length; i++) { try { f = app.fonts.itemByName(names[i]); if (fontUsable(f)) { FONT_CACHE[key] = f; return f; } } catch (e) {} }
+  names = app.fonts.everyItem().name;
+  for (i = 0; i < names.length; i++) {
+    p = String(names[i]).split("\t");
+    if (p.length > 1 && plain(p[0]) === plain(family) && plain(p[1]) === plain(style)) { f = app.fonts.item(i); if (fontUsable(f)) { log("font matched by search: " + names[i].replace("\t", " | ")); FONT_CACHE[key] = f; return f; } }
+  }
+  return null;
+}
+function logFonts(family) {
+  var names = app.fonts.everyItem().name, i, hit = [];
+  for (i = 0; i < names.length; i++) { if (plain(names[i]).indexOf(plain(family)) === 0) { hit.push(String(names[i]).replace("\t", " | ")); } }
+  log("fonts listed: " + names.length + ", starting with " + family + ": " + (hit.length ? hit.join("; ") : "none"));
+}
+
+// ---------- document set-up ----------
+function makeDocument(L) {
+  var d = app.documents.add();
+  d.viewPreferences.rulerOrigin = RulerOrigin.SPREAD_ORIGIN;
+  d.zeroPoint = [0, 0];
+  var p = d.documentPreferences;
+  p.facingPages = false; p.pageWidth = L.page.w * MM; p.pageHeight = L.page.h * MM; p.pagesPerDocument = 1;
+  attempt("bleed", function () { p.documentBleedUniformSize = true; p.documentBleedTopOffset = 0; });
+  attempt("blend space", function () { d.transparencyPreferences.blendingSpace = BlendingSpace.RGB; });
+  d.viewPreferences.horizontalMeasurementUnits = MeasurementUnits.MILLIMETERS;
+  d.viewPreferences.verticalMeasurementUnits = MeasurementUnits.MILLIMETERS;
+  return d;
+}
+function setGrid(page, L) {
+  var m = page.marginPreferences;
+  m.columnCount = 1;
+  m.top = L.margin.top * MM; m.bottom = L.margin.bottom * MM; m.left = L.margin.left * MM; m.right = L.margin.right * MM;
+  m.columnGutter = L.grid.gutter * MM; m.columnCount = L.grid.columns;
+}
+function swatch(d, name) { var s = d.swatches.itemByName(name); if (!s.isValid) { throw new Error("Missing swatch " + name); } return s; }
+function addColours(d, L) {
+  for (var i = 0; i < L.colours.length; i++) { var c = L.colours[i]; if (!d.colors.itemByName(c[0]).isValid) { d.colors.add({ name: c[0], model: ColorModel.PROCESS, space: ColorSpace.RGB, colorValue: [c[1], c[2], c[3]] }); } }
+}
+function addLayers(d, L) {
+  d.layers[0].name = L.layers[0];
+  for (var i = 1; i < L.layers.length; i++) { var y = d.layers.add({ name: L.layers[i] }); y.move(LocationOptions.AT_BEGINNING); }
+}
+function addStyles(d, L) {
+  var i, s, q, lang = null, f;
+  attempt("language", function () { lang = app.languagesWithVendors.itemByName("$ID/" + L.language); if (!lang.isValid) { lang = app.languagesWithVendors.itemByName(L.language); } if (!lang.isValid) { lang = null; throw new Error(L.language + " not found"); } });
+  for (i = 0; i < L.paragraphStyles.length; i++) {
+    q = L.paragraphStyles[i]; s = d.paragraphStyles.add({ name: q[0] });
+    f = findFont(L.font.family, L.font[q[2]]); if (!f) { throw new Error("Font not available: " + L.font.family + " " + L.font[q[2]]); }
+    s.appliedFont = f; s.pointSize = q[1]; s.leading = Math.round(q[1] * q[3] * 1000) / 1000;
+    s.fillColor = swatch(d, q[4]); s.justification = Justification.LEFT_ALIGN; s.hyphenation = false;
+    s.spaceBefore = 0; s.spaceAfter = 0; s.firstLineIndent = 0; s.leftIndent = 0; s.tracking = 0;
+    if (lang) { s.appliedLanguage = lang; }
+    // settings that differ between regional editions of InDesign
+    try { s.leadingModel = LeadingModel.ROMAN; } catch (e1) {}
+    try { s.characterAlignment = CharacterAlignment.ALIGN_BASELINE; } catch (e2) {}
+    try { s.kerningMethod = "$ID/Metrics"; } catch (e3) {}
+    try { s.composer = "$ID/HL Composer"; } catch (e4) {}
+    try { s.gridAlignment = GridAlignment.NONE; } catch (e5) {}
+    if (q[5]) { s.strokeColor = d.swatches.itemByName("Paper"); s.strokeWeight = L.outlineWidthPt; try { s.endJoin = EndJoin.ROUND_END_JOIN; } catch (e6) { try { s.endJoin = OutlineJoin.ROUND_END_JOIN; } catch (e7) {} } }
+  }
+  for (i = 0; i < L.characterStyles.length; i++) { d.characterStyles.add({ name: L.characterStyles[i][0], fillColor: swatch(d, L.characterStyles[i][1]) }); }
+  var none = d.swatches.itemByName("None");
+  for (i = 0; i < L.objectStyles.length; i++) {
+    s = d.objectStyles.add({ name: L.objectStyles[i] });
+    try { s.enableParagraphStyle = false; } catch (e8) {}
+    if (i < 3) { s.fillColor = none; s.strokeWeight = 0; s.strokeColor = none; }
+    if (i === 2) { var t = s.textFramePreferences; t.insetSpacing = [0, 0, 0, 0]; t.verticalJustification = VerticalJustification.TOP_ALIGN; t.ignoreWrap = true; }
+  }
+}
+// The first spread of a new document keeps leftovers of a facing-pages set-up, so fresh spreads are added and the first one is removed.
+function addSpreads(d, L) {
+  var per = L.page.pagesPerSpread, count = L.page.pages / per, i, j, s, b;
+  d.documentPreferences.allowPageShuffle = false;
+  for (i = 0; i < count; i++) {
+    s = d.spreads.add(LocationOptions.AT_END); attempt("shuffle", function () { s.allowPageShuffle = false; });
+    while (s.pages.length > 1) { s.pages.item(-1).remove(); }
+    while (s.pages.length < per) { s.pages.add(LocationOptions.AT_END); }
+  }
+  d.spreads[0].remove();
+  if (d.pages.length !== L.page.pages) { throw new Error("Page count is " + d.pages.length + ", expected " + L.page.pages); }
+  for (i = 0; i < d.spreads.length; i++) {
+    if (d.spreads[i].pages.length !== per) { throw new Error("Spread " + (i + 1) + " has " + d.spreads[i].pages.length + " page(s)"); }
+    for (j = 0; j < per; j++) {
+      b = d.spreads[i].pages[j].bounds;
+      if (Math.abs(b[3] - b[1] - L.page.w * MM) > 0.1 || Math.abs(b[2] - b[0] - L.page.h * MM) > 0.1) { throw new Error("Page size is wrong on spread " + (i + 1) + ": " + ptList(b)); }
+      if (Math.abs(b[1] - d.spreads[i].pages[0].bounds[1] - j * L.page.w * MM) > 0.1) { throw new Error("Pages are not side by side on spread " + (i + 1)); }
+    }
+  }
+}
+
+// ---------- page items ----------
+// All items use spread coordinates. OX / OY is the measured top left corner of the current page.
+var OX = 0, OY = 0;
+function usePage(page) { var b = page.bounds; OX = b[1]; OY = b[0]; return page; }
+function near(a, b, tol) { for (var i = 0; i < 4; i++) { if (Math.abs(a[i] - b[i]) > tol) { return false; } } return true; }
+function ptList(b) { return "[" + r3(b[0]) + ", " + r3(b[1]) + ", " + r3(b[2]) + ", " + r3(b[3]) + "]"; }
+function objStyle(o, d, name) { o.applyObjectStyle(d.objectStyles.itemByName(name), true); }
+function box(q) { return [OY + q.y * MM, OX + q.x * MM, OY + (q.y + q.h) * MM, OX + (q.x + q.w) * MM]; }
+function placeLink(d, page, q, linkRoot, kind) {
+  var rel = q.useFile || q.file, f = new File(linkRoot.fsName + "/" + rel); if (!f.exists) { throw new Error("Link not found: " + rel); }
+  var r = page.rectangles.add(d.layers.itemByName(kind === "drawing" ? "DRAWINGS" : "RENDERINGS"));
+  objStyle(r, d, kind === "drawing" ? "Drawing_Frame" : "Rendering_Frame");
+  r.geometricBounds = box(q); r.name = q.id;
+  try { r.frameFittingOptions.fittingOnEmptyFrame = EmptyFrameFittingOptions.NONE; } catch (e) {}
+  app.pdfPlacePreferences.pdfCrop = PDFCrop[q.crop || "CROP_MEDIA"]; app.pdfPlacePreferences.transparentBackground = !q.opaque; app.pdfPlacePreferences.pageNumber = 1;
+  r.place(f); var g = r.allGraphics[0];
+  var want = kind === "drawing" ? box(q) : [OY + q.gy * MM, OX + q.gx * MM, OY + (q.gy + q.gh) * MM, OX + (q.gx + q.gw) * MM], n;
+  for (n = 0; n < 3; n++) { g.geometricBounds = want; if (near(g.geometricBounds, want, 0.1)) { break; } }
+  if (!near(g.geometricBounds, want, 0.1)) { throw new Error("content is at " + ptList(g.geometricBounds) + ", expected " + ptList(want)); }
+  if (!near(r.geometricBounds, box(q), 0.1)) { throw new Error("frame is at " + ptList(r.geometricBounds) + ", expected " + ptList(box(q))); }
+  return r;
+}
+function textItem(d, page, q, L) {
+  var st = d.paragraphStyles.itemByName(q.st); if (!st.isValid) { throw new Error("Missing style " + q.st); }
+  var pt = st.pointSize, lead = st.leading, n = q.s.length, single = (n === 1) || q.hard, extra = single ? 3 : 0.8 + q.w * 0.015;
+  var w = (q.w + extra) * MM, x = OX + q.x * MM, y = OY + q.y * MM - pt, left = q.a === "middle" ? x - w / 2 : (q.a === "end" ? x - w : x);
+  var t = page.textFrames.add(d.layers.itemByName(q.tag ? "REVIEW_TAGS" : "TEXT"));
+  objStyle(t, d, "Text_Frame");
+  t.geometricBounds = [y, left, y + pt + (n - 1) * lead + pt * 0.5, left + w];
+  var p = t.textFramePreferences; p.insetSpacing = [0, 0, 0, 0]; p.firstBaselineOffset = FirstBaseline.FIXED_HEIGHT; p.minimumFirstBaselineOffset = pt;
+  p.verticalJustification = VerticalJustification.TOP_ALIGN; p.ignoreWrap = true;
+  t.contents = q.s.join(q.hard ? "\n" : " ");
+  var all = t.parentStory.texts[0];
+  all.applyParagraphStyle(st, true);
+  if (q.a === "middle") { all.justification = Justification.CENTER_ALIGN; } else if (q.a === "end") { all.justification = Justification.RIGHT_ALIGN; }
+  if (q.cs) { all.applyCharacterStyle(d.characterStyles.itemByName(q.cs)); }
+  if (!single) { p.autoSizingReferencePoint = AutoSizingReferenceEnum.TOP_LEFT_POINT; p.autoSizingType = AutoSizingTypeEnum.HEIGHT_ONLY; }
+  t.name = q.st + ": " + q.s[0].substr(0, 40);
+  return t;
+}
+function toPoints(p) { var a = [], i; for (i = 0; i < p.length; i++) { a.push([OX + p[i][0] * MM, OY + p[i][1] * MM]); } return a; }
+function shapeItem(d, page, q) {
+  var y = d.layers.itemByName(q.layer), o, none = d.swatches.itemByName("None");
+  if (q.k === "rect") { o = page.rectangles.add(y); objStyle(o, d, "Annotation_Shape"); o.geometricBounds = box(q); }
+  else if (q.k === "dot") { o = page.ovals.add(y); objStyle(o, d, "Annotation_Shape"); o.geometricBounds = [OY + (q.y - q.r) * MM, OX + (q.x - q.r) * MM, OY + (q.y + q.r) * MM, OX + (q.x + q.r) * MM]; }
+  else if (q.k === "poly") { o = page.polygons.add(y); objStyle(o, d, "Annotation_Shape"); o.paths[0].entirePath = toPoints(q.p); }
+  else { o = page.graphicLines.add(y); objStyle(o, d, "Annotation_Line"); o.paths[0].entirePath = toPoints(q.p); }
+  o.fillColor = q.fl && q.fl !== "None" ? swatch(d, q.fl) : none;
+  if (q.sw && q.st && q.st !== "None") { o.strokeColor = swatch(d, q.st); o.strokeWeight = q.sw * MM; try { o.strokeAlignment = StrokeAlignment.CENTER_ALIGNMENT; } catch (e) {} } else { o.strokeWeight = 0; o.strokeColor = none; }
+  if (q.n) { o.name = q.n; }
+  return o;
+}
+
+// ---------- checks ----------
+function r3(v) { return Math.round(v * 1000) / 1000; }
+function inspect(d) {
+  var R = { pages: d.pages.length, spreads: d.spreads.length, links: [], fonts: [], overset: [], problems: 0, textFrames: 0 }, i, k, g, f, b;
+  for (i = 0; i < d.links.length; i++) {
+    k = d.links[i]; g = k.parent; f = g.parent; b = f.geometricBounds;
+    var e = { name: k.name, status: k.status === LinkStatus.NORMAL ? "NORMAL" : String(k.status), type: k.linkType, page: f.parentPage ? f.parentPage.documentOffset + 1 : 0,
+      scaleX: r3(g.absoluteHorizontalScale), scaleY: r3(g.absoluteVerticalScale), frame_mm: [r3((b[3] - b[1]) / MM), r3((b[2] - b[0]) / MM)] };
+    try { if (g.effectivePpi) { e.effectivePpi = g.effectivePpi[0]; } } catch (x) {}
+    if (e.status !== "NORMAL") { R.problems++; warn("Link " + k.name + " " + e.status); }
+    if (/\.pdf$/i.test(k.name) && (Math.abs(e.scaleX - 100) > 0.02 || Math.abs(e.scaleY - 100) > 0.02)) { R.problems++; warn("Drawing not at 100%: " + k.name + " " + e.scaleX + " / " + e.scaleY); }
+    R.links.push(e);
+  }
+  R.itemsChecked = 0; R.offPage = [];
+  for (i = 0; i < d.pages.length; i++) {
+    var P = d.pages[i], pb = P.bounds, it = P.pageItems, n;
+    for (n = 0; n < it.length; n++) { b = it[n].geometricBounds; R.itemsChecked++; if (b[1] < pb[1] - 1 || b[0] < pb[0] - 1 || b[3] > pb[3] + 1 || b[2] > pb[2] + 1) { R.problems++; R.offPage.push({ page: i + 1, name: it[n].name }); warn("Item outside its page " + (i + 1) + ": " + it[n].name); } }
+  }
+  for (i = 0; i < d.fonts.length; i++) { f = d.fonts[i]; e = { name: f.name.replace("\t", " "), status: f.status === FontStatus.INSTALLED ? "INSTALLED" : String(f.status) }; if (e.status !== "INSTALLED") { R.problems++; warn("Font " + e.name + " " + e.status); } R.fonts.push(e); }
+  for (i = 0; i < d.stories.length; i++) { R.textFrames++; if (d.stories[i].overflows) { R.problems++; R.overset.push(d.stories[i].contents.substr(0, 60)); warn("Overset text: " + d.stories[i].contents.substr(0, 60)); } }
+  return R;
+}
+
+// ---------- test which PDF form of a drawing survives export ----------
+// Each candidate is placed alone and exported. A page whose PDF is hardly larger than an empty page has lost its drawing.
+function probeDrawings(items, linkRoot, tmp, L, forms) {
+  var d = app.documents.add(), out = [], i, k, q, r, blank, size, src, ok, f, n = 0;
+  function sizeOf() { var o = new File(tmp.fsName + "/probe_" + (++n) + ".pdf"); exportPdf(d, o, L); var v = o.length; o.remove(); return v; }
+  try {
+    d.documentPreferences.facingPages = false; d.documentPreferences.pageWidth = L.page.w * MM; d.documentPreferences.pageHeight = L.page.h * MM;
+    d.viewPreferences.rulerOrigin = RulerOrigin.SPREAD_ORIGIN;
+    var b0 = d.pages[0].bounds; blank = sizeOf(); log("empty page: " + blank + " bytes");
+    for (i = 0; i < items.length; i++) {
+      q = items[i]; ok = false; var sizes = [];
+      for (k = 0; k < forms.length && !ok; k++) {
+        f = new File(linkRoot.fsName + "/" + q.file.replace(/^Drawings\//, forms[k].folder + "/")); if (!f.exists) { continue; }
+        app.pdfPlacePreferences.pdfCrop = PDFCrop[forms[k].crop || "CROP_MEDIA"]; app.pdfPlacePreferences.transparentBackground = !forms[k].opaque; app.pdfPlacePreferences.pageNumber = 1;
+        r = d.pages[0].rectangles.add(); r.geometricBounds = [b0[0], b0[1], b0[0] + q.h * MM, b0[1] + q.w * MM]; r.strokeWeight = 0; r.place(f);
+        size = sizeOf(); src = f.length; r.remove(); sizes.push(forms[k].name + " " + (size - blank) + "/" + src);
+        if (size - blank > Math.min(src * 0.3, 60000)) { ok = true; q.useFile = q.file.replace(/^Drawings\//, forms[k].folder + "/"); q.opaque = forms[k].opaque ? true : false; q.crop = forms[k].crop || ""; out.push({ id: q.id, form: forms[k].name, added: size - blank, source: src }); }
+      }
+      log(q.id + ": " + (ok ? "use " + out[out.length - 1].form : "NO FORM WORKS") + " (" + sizes.join(", ") + ")");
+      if (!ok) { out.push({ id: q.id, form: "", added: 0, source: 0 }); }
+    }
+  } finally { d.close(SaveOptions.NO); }
+  return out;
+}
+
+// ---------- export ----------
+function setPref(o, k, v) { try { o[k] = v; } catch (e) { warn("export setting " + k + ": " + e.message); } }
+function exportPdf(d, file, L) {
+  var p = app.pdfExportPreferences, quality = CompressionQuality[L.pdf.quality || "MAXIMUM"];
+  p.pageRange = PageRange.ALL_PAGES;
+  setPref(p, "exportReaderSpreads", false); setPref(p, "acrobatCompatibility", AcrobatCompatibility.ACROBAT_7); setPref(p, "viewPDF", false);
+  setPref(p, "colorBitmapSampling", Sampling.BICUBIC_DOWNSAMPLE); setPref(p, "colorBitmapSamplingDPI", L.pdf.downsample); setPref(p, "thresholdToCompressColor", L.pdf.threshold);
+  setPref(p, "colorBitmapCompression", BitmapCompression.AUTO_COMPRESSION); setPref(p, "colorBitmapQuality", quality);
+  setPref(p, "grayscaleBitmapSampling", Sampling.BICUBIC_DOWNSAMPLE); setPref(p, "grayscaleBitmapSamplingDPI", L.pdf.downsample); setPref(p, "thresholdToCompressGray", L.pdf.threshold);
+  setPref(p, "grayscaleBitmapCompression", BitmapCompression.AUTO_COMPRESSION); setPref(p, "grayscaleBitmapQuality", quality);
+  setPref(p, "pdfColorSpace", PDFColorSpace.UNCHANGED_COLOR_SPACE); setPref(p, "compressTextAndLineArt", true); setPref(p, "cropImagesToFrames", true); setPref(p, "optimizePDF", true);
+  setPref(p, "cropMarks", false); setPref(p, "bleedMarks", false); setPref(p, "registrationMarks", false); setPref(p, "colorBars", false); setPref(p, "pageInformationMarks", false);
+  setPref(p, "useDocumentBleedWithPDF", false); setPref(p, "exportLayers", false); setPref(p, "exportGuidesAndGrids", false);
+  d.exportFile(ExportFormat.PDF_TYPE, file, false);
+  if (!file.exists) { throw new Error("PDF was not written"); }
+}
+function exportPreviews(d, folder, L) {
+  var p = app.pngExportPreferences, i, f;
+  p.pngExportRange = PNGExportRangeEnum.EXPORT_RANGE; p.exportResolution = L.previewPpi; setPref(p, "pngQuality", PNGQualityEnum.MAXIMUM); setPref(p, "transparentBackground", false); setPref(p, "useDocumentBleeds", false);
+  p.exportingSpread = false;
+  for (i = 0; i < d.pages.length; i++) { p.pageString = "+" + (i + 1); f = new File(folder.fsName + "/Page_" + pad2(i + 1) + ".png"); d.exportFile(ExportFormat.PNG_FORMAT, f, false); }
+  p.exportingSpread = true;
+  for (i = 0; i < d.spreads.length; i++) { p.pageString = "+" + (i * L.page.pagesPerSpread + 1); f = new File(folder.fsName + "/Spread_" + pad2(i + 1) + ".png"); d.exportFile(ExportFormat.PNG_FORMAT, f, false); }
+  p.exportingSpread = false;
+}
+function runPreflight(d, reportFile) {
+  var prof = app.preflightProfiles[0], pr = app.preflightProcesses.add(d, prof), out = { profile: prof.name }, r;
+  try {
+    pr.waitForProcess(120); out.result = String(pr.processResults); r = pr.aggregatedResults;
+    out.errorCount = (r && r[2]) ? r[2].length : 0; out.errors = [];
+    for (var i = 0; r && r[2] && i < r[2].length; i++) { out.errors.push(String(r[2][i])); }
+    try { pr.saveReport(reportFile); } catch (e0) { log("saveReport: " + e0.message); }
+    out.pdfReport = reportFile.exists;
+  } finally { try { pr.remove(); } catch (e) {} }
+  return out;
+}
+function makePackage(d, folder) {
+  var ok = false;
+  try { ok = d.packageForPrint(folder, true, true, true, true, false, true, true, true, false, "", true, "", true); }
+  catch (e) { log("long package call refused (" + e.message + "), trying the short form"); ok = d.packageForPrint(folder, true, true, true, true, false, true, true); }
+  if (!ok) { throw new Error("packageForPrint returned false"); }
+}

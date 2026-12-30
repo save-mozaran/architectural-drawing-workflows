@@ -1,0 +1,6 @@
+{
+  "name": "indesign-portfolio-mock-test",
+  "private": true,
+  "scripts": { "test": "node run_mock_test.js" },
+  "devDependencies": { "acorn": "^8.0.0" }
+}

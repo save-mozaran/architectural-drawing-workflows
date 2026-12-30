@@ -1,0 +1,36 @@
+// PROJECT CONTENT. A fictional pavilion made for testing. Positions in mm, text baselines in mm.
+// k: image | drawing | text | rect | line | poly | dot.  st: paragraph style (text) or stroke colour (shapes).  cs: character style.
+// image: x y w h = frame, gx gy gw gh = picture.  drawing: placed at 100 %, so its PDF must already have the right size.
+var PROJECT = {
+  fileName: "Example_Portfolio",
+  linkFolder: "Links",
+  runningTitle: "Example Pavilion",
+  pages: [
+    { parent: "B", items: [
+      { k: "image", id: "IMAGE_1", file: "Renderings/example_image.png", x: 0, y: 0, w: 420, h: 230, gx: 0, gy: -3.125, gw: 420, gh: 236.25 },
+      { k: "text", st: "Display", s: ["EXAMPLE", "PAVILION"], x: 17, y: 247, w: 98, a: "start", hard: true },
+      { k: "text", st: "Body", s: ["Fictional content for testing the scripts.", "It does not describe a real building."], x: 180, y: 243, w: 110, a: "start" }
+    ] },
+    { parent: "A", items: [
+      { k: "text", st: "Page_Title", s: ["PLAN"], x: 17, y: 24, w: 60, a: "start" },
+      { k: "drawing", id: "PLAN_1-200", file: "Drawings/plan_1-200.pdf", x: 17, y: 40, w: 240, h: 140, den: 200 },
+      { k: "text", st: "Label", s: ["Hall"], x: 137, y: 110, w: 12, a: "middle" },
+      { k: "text", st: "Review_Tag", s: ["REVIEW"], x: 257, y: 38, w: 14, a: "end", tag: true },
+      { k: "rect", x: 17, y: 196, w: 25, h: 0.9, sw: 0.1, st: "Text_Dark", fl: "Text_Dark", layer: "ANNOTATION" },
+      { k: "text", st: "Scale_Text", s: ["5 m, 1:200"], x: 17, y: 193.5, w: 24, a: "start" },
+      { k: "text", st: "Note", s: ["Example credit line for test data:", "\u00A9 Example contributors"], x: 290, y: 60, w: 60, a: "start" }
+    ] },
+    { parent: "A", items: [
+      { k: "text", st: "Page_Title", s: ["SECTION"], x: 17, y: 24, w: 60, a: "start" },
+      { k: "drawing", id: "SECTION_1-100", file: "Drawings/section_1-100.pdf", x: 17, y: 40, w: 300, h: 90, den: 100 },
+      { k: "line", p: [[317, 60], [335, 52]], sw: 0.2, st: "Text_Dark", layer: "ANNOTATION" },
+      { k: "dot", x: 317, y: 60, r: 0.6, fl: "Accent", layer: "ANNOTATION" },
+      { k: "text", st: "Heading", cs: "Colour_Accent", s: ["Roof"], x: 337, y: 53, w: 20, a: "start" }
+    ] },
+    { parent: "B", items: [
+      { k: "image", id: "IMAGE_2", file: "Renderings/example_image.png", x: 0, y: 0, w: 420, h: 200, gx: 0, gy: -18.125, gw: 420, gh: 236.25 },
+      { k: "poly", p: [[17, 216], [15.9, 218.8], [18.1, 218.8]], sw: 0, st: "None", fl: "Accent", layer: "ANNOTATION" },
+      { k: "text", st: "Page_Title", s: ["OUTCOME"], x: 22, y: 220, w: 70, a: "start" }
+    ] }
+  ]
+};
